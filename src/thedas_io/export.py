@@ -83,6 +83,7 @@ from .geometry import (
     uv_pairs as _uv_pairs,
 )
 from .gff40.description import GFFReader, GFFWriter
+from .hair_uv import classify, describe, mesh_uvs
 from .materials import (
     blender_to_pil,
     resize_rgba,
@@ -93,6 +94,7 @@ from .materials import (
     write_mao,
     write_mao_binary,
 )
+from .mesh_edits import corner_splits, ordered_rows, separate_corners
 from .msh.description import MSHReader, MSHWriter
 from .tnt import NAMES, SIDES, alpha_input, group_name
 
@@ -609,6 +611,14 @@ def _check_msh_item(item: Item, mao_by_material: dict) -> list:
             obj = objects_by_name.get(chunk.name)
         if obj is not None:
             notes.extend(_check_live_mesh(obj, label, chunk))
+            data = _evaluated_mesh(obj)
+            if hasattr(data, "calc_loop_triangles"):
+                for layer, decl, _ in _uv_pairs(chunk, _chunk_blob(mesh, chunk)):
+                    if decl.dtype in (15, 16) and layer < len(data.uv_layers):
+                        uv, _, faces, _ = mesh_uvs(data, layer)
+                        risks = describe(classify(uv, faces))
+                        if risks:
+                            notes.append(f"{label}: UV layer {layer} (FP16): {risks}")
         for mat in _obj_materials(obj) if obj is not None else ():
             if mat.lower() not in mao_by_material:
                 notes.append(f"{label}: material {mat!r} has no MAO (renders untextured in game)")
@@ -1333,7 +1343,7 @@ def _msh_bytes(item: Item, tint: dict | None = None, renames: dict | None = None
     # them back before the state is read, so nothing is exported empty
     ensured = False
     for obj, chunk, decoded, mode, _state in planned:
-        if mode == "raw":
+        if mode in ("raw", "order"):
             continue
         ensured = _ensure_colours(obj, decoded) or ensured
         ensured = _ensure_frames(obj, chunk, mesh) or ensured
@@ -1353,7 +1363,9 @@ def _msh_bytes(item: Item, tint: dict | None = None, renames: dict | None = None
     targeted = _resolve_base_chunks(base, planned)
 
     for bc, obj, decoded, mode, state in targeted:
-        if mode == "patch":
+        if mode == "order":
+            _patch_indices(bc, state["triangles"], iblob)
+        elif mode == "patch":
             blob = _chunk_blob(base, bc)
             _patch_chunk(bc, obj, state, decoded, base_blob, vblob, iblob, blob, fill)
 
@@ -1363,7 +1375,10 @@ def _msh_bytes(item: Item, tint: dict | None = None, renames: dict | None = None
     # whether the mesh outgrew u16, then pack every chunk at one agreed width.
     rebuilt = []
     for bc, obj, decoded, mode, state in targeted:
-        if mode == "rebuild":
+        if mode == "split":
+            blob = _chunk_blob(base, bc)
+            rebuilt.append((bc, obj, _split_chunk(bc, obj, decoded, state, blob, fill)))
+        elif mode == "rebuild":
             blob = _chunk_blob(base, bc)
             rebuilt.append((bc, obj, _rebuild_chunk(bc, obj, state, blob, fill)))
 
@@ -1378,6 +1393,10 @@ def _msh_bytes(item: Item, tint: dict | None = None, renames: dict | None = None
         if not widened:  # otherwise _widen_indices already packed every region
             _append_index_region(bc, iblob, indices, ncounts)
         bc.bounds = bounds
+        if rmap is None:
+            # Seam copies only exist in the file. The Blender object's source
+            # map still addresses the originally imported rows on next export.
+            continue
         try:
             obj["thedas_io_row_to_vert"] = rmap
         except (AttributeError, ReferenceError, TypeError):
@@ -1676,13 +1695,45 @@ def _read_states(mesh: Any, live_objects: Any) -> list:
 
 
 def _plan_chunks(states: list) -> list:
-    # one row per chunk: patch when the live mesh diverged, rebuild when the
-    # topology changed, raw when nothing did
+    # Prefer retaining source rows. Only rebuild when the mapping is lost.
     planned = []
     for obj, chunk, decoded, bstate in states:
         try:
             state = _expand_rows(decoded, obj, bstate)
-            mode = "patch" if _chunk_edited(decoded, state, obj) else "raw"
+            data = _evaluated_mesh(obj)
+            if len(state["uvs"]) < len(decoded["uvs"]):
+                raise _TopologyChanged("removed UV layer")
+            if len(state["triangles"]) != len(decoded["triangles"]) or any(
+                len(t) != 3 for t in state["triangles"]
+            ):
+                raise _TopologyChanged("face topology changed")
+            scene = getattr(getattr(bpy, "context", None), "scene", None)
+            if (
+                getattr(scene, "thedas_io_keep_hair_frames", False)
+                and "hair" in (chunk.name or "").lower()
+            ):
+                state["normals"] = None
+                state["keep_frames"] = True
+            splits = corner_splits(data, decoded, state)
+            if splits:
+                state = separate_corners(data, decoded, state, splits)
+                row_loop: dict[int, int] = {}
+                for poly, tri in zip(data.polygons, state["triangles"]):
+                    for j, r in enumerate(tri):
+                        row_loop.setdefault(r, poly.loop_start + j)
+                state["tangent_loops"] = _loop_tangents(data, row_loop)
+                mode = "split"
+            elif (
+                state["triangles"] != decoded["triangles"]
+                and not _chunk_edited(decoded, {**state, "triangles": decoded["triangles"]}, obj)
+                and ordered_rows(
+                    decoded["triangles"], state["triangles"], range(decoded["vert_count"])
+                )
+                is not None
+            ):
+                mode = "order"
+            else:
+                mode = "patch" if _chunk_edited(decoded, state, obj) else "raw"
             planned.append((obj, chunk, decoded, mode, state))
         except _TopologyChanged:
             planned.append((obj, chunk, decoded, "rebuild", bstate))
@@ -1731,15 +1782,23 @@ def _expand_rows(decoded: dict, obj: Any, bstate: dict) -> dict:
         # the Blender ones. The tangents still have to be refreshed for rows
         # that moved, keyed the same way; without this a moved vertex kept the
         # frame its old position implied and nothing said so.
-        return {**bstate, "tangent_loops": _loop_tangents(data, _live_row_loop(data))}
+        # Isolated rows have no loop from which Blender can read a UV.
+        uvs = list(bstate["uvs"])
+        for layer, (_, coords) in enumerate(sorted(decoded["uvs"].items())):
+            if layer < len(uvs) and None in uvs[layer]:
+                uvs[layer] = [
+                    value if value is not None else coords[i] for i, value in enumerate(uvs[layer])
+                ]
+        return {**bstate, "uvs": uvs, "tangent_loops": _loop_tangents(data, _live_row_loop(data))}
 
     dtris = decoded["triangles"]
     btris = bstate["triangles"]
     if len(btris) != len(dtris):
         raise _TopologyChanged(f"{obj.name}: face count changed")
-    for t, bt in zip(dtris, btris):
-        if tuple(m[r] for r in t) != tuple(bt):
-            raise _TopologyChanged(f"{obj.name}: face topology changed")
+    matched = ordered_rows(dtris, btris, m, data, decoded["uvs"])
+    if matched is None:
+        raise _TopologyChanged(f"{obj.name}: face topology changed")
+    dtris = matched
 
     try:
         have_layers = len(data.uv_layers)
@@ -1986,7 +2045,12 @@ def _normal_drift(cur: Any, want: Any, tol: float = 0.02) -> bool:
     # not carries no information and is not evidence of an edit -- and
     # _encode_row already declines to rewrite a stored zero, so nothing would
     # reach the file anyway
-    return bool(any(want)) and 0.81 < sum(c * c for c in cur) < 1.21 and _drift(cur, want, tol)
+    return (
+        cur is not None
+        and bool(any(want))
+        and 0.81 < sum(c * c for c in cur) < 1.21
+        and _drift(cur, want, tol)
+    )
 
 
 def _weights_edited(decoded: dict, state: dict) -> bool:
@@ -2020,11 +2084,51 @@ def _patch_chunk(
     blob: bytes,
     fill: bool,
 ) -> Any:
-    # overwrite editable fields, indices and bounds in a copy of the source blobs
-    verts = chunk.cells.get(8001, 0)
+    _patch_rows(chunk, obj, state, decoded, base_blob, vblob, blob, fill, chunk.cells.get(8006, 0))
+    _patch_indices(chunk, state["triangles"], iblob)
+    chunk.bounds = _rebounds(state["positions"], chunk.bounds)
+
+
+def _patch_indices(chunk: Any, triangles: list, iblob: bytearray) -> None:
     width = chunk_index_width(chunk)
-    vbase = chunk.cells.get(8006, 0)
     ibase = chunk.cells.get(8009, 0) * width
+    fmt = "<3I" if width == 4 else "<3H"
+    for t, tri in enumerate(triangles):
+        struct.pack_into(fmt, iblob, ibase + t * 3 * width, *tri)
+
+
+def _split_chunk(
+    chunk: Any, obj: Any, decoded: dict, state: dict, blob: bytes, fill: bool
+) -> tuple:
+    rows = state["source_rows"]
+    stride = chunk.stride
+    extra = b"".join(blob[r * stride : (r + 1) * stride] for r in rows[decoded["vert_count"] :])
+    base = blob + extra
+    out = bytearray(base)
+    _patch_rows(chunk, obj, state, decoded, base, out, blob, fill, 0)
+    indices = [i for tri in state["triangles"] for i in tri]
+    return (
+        bytes(out),
+        indices,
+        len(rows),
+        len(indices),
+        _rebounds(state["positions"], chunk.bounds),
+        None,
+    )
+
+
+def _patch_rows(
+    chunk: Any,
+    obj: Any,
+    state: dict,
+    decoded: dict,
+    base_blob: bytes,
+    vblob: bytearray,
+    blob: bytes,
+    fill: bool,
+    vbase: int,
+) -> None:
+    verts = len(state["positions"])
     weights = state["weights"]  # live mesh weights: the decoded ones would undo a repaint
     skin_untouched = not _weights_edited(decoded, state)
     uv_slots = _uv_slots(chunk, blob)
@@ -2051,17 +2155,12 @@ def _patch_chunk(
                 d.usage == _USAGE_POSITION and _drift(state["positions"][v], vals[:3])
             ):
                 reframed.add(v)
-    _patch_tangents(chunk, obj, state, base_blob, vblob, reframed)
-    ifmt = "I" if width == 4 else "H"
-    for t, tri in enumerate(state["triangles"]):
-        off = ibase + t * 3 * width
-        iblob[off : off + 3 * width] = struct.pack(f"<{ifmt * 3}", *tri)
-
-    chunk.bounds = _rebounds(state["positions"], chunk.bounds)
+    if not state.get("keep_frames"):
+        _patch_tangents(chunk, obj, state, vblob, reframed, vbase)
 
 
 def _patch_tangents(
-    chunk: Any, obj: Any, state: Any, base_blob: Any, vblob: Any, reframed: set
+    chunk: Any, obj: Any, state: Any, vblob: Any, reframed: set, vbase: int
 ) -> None:
     # refresh tangent/binormal rows whose frame moved, keep the rest
     if not reframed:
@@ -2075,7 +2174,6 @@ def _patch_tangents(
     if not decls:
         return
 
-    vbase = chunk.cells.get(8006, 0)
     for d in decls:
         fmt = FORMATS.get(d.dtype)
         if fmt is None:
@@ -2086,11 +2184,14 @@ def _patch_tangents(
             if entry is None:
                 continue
             t, b = entry
-            new = [t[0], t[1], t[2], 1.0] if d.usage == _USAGE_TANGENT else [b[0], b[1], b[2], 1.0]
+            # Only replace XYZ. Preserve the source W bit-for-bit even when
+            # the declarator stores signed shorts or normalized bytes.
+            new = list(t if d.usage == _USAGE_TANGENT else b)
             start = vbase + v * chunk.stride + d.offset
-            vals, _ = _decode_row(d.dtype, base_blob, start)
-            blob = _pack(fmt, (new + list(vals))[: len(vals)], d.usage, d.dtype)
-            vblob[start : start + len(blob)] = blob
+            width = _decl_components(d.dtype)
+            blob = _pack(fmt, (new + [0.0])[:width], d.usage, d.dtype)
+            size = len(blob) * min(3, width) // width
+            vblob[start : start + size] = blob[:size]
 
 
 def _modelled_usages() -> set:
@@ -2279,7 +2380,10 @@ def _encode_fresh(
         if entry is None:
             return None
         v3 = entry[0] if d.usage == _USAGE_TANGENT else entry[1]
-        return [v3[0], v3[1], v3[2], 1.0]
+        sign = 1.0
+        if d.usage == _USAGE_TANGENT and _side(rec.get("normal"), *entry) < 0:
+            sign = -1.0
+        return [v3[0], v3[1], v3[2], sign]
     if d.usage == _USAGE_COLOR:
         if rec["color"] is None:
             return None
@@ -2335,7 +2439,7 @@ def _encode_row(
         # source-zero normals (Blender substituted its own there)
         if state["normals"] is None or not any(vals[:3]):
             return None
-        if not _drift(state["normals"][v], vals[:3], 2e-3):
+        if not _normal_drift(state["normals"][v], vals[:3]):
             return None
         return list(state["normals"][v]) + list(vals[3:])
     if d.usage == _USAGE_TEXCOORD:

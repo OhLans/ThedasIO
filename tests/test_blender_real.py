@@ -303,10 +303,10 @@ def test_material_channel_packing():
         },
         "blend": {
             "pairs": [
+                ["Alpha", "Alpha"],
                 ["Alpha", "Color"],
                 ["BSDF", "Surface"],
                 ["BSDF", "Surface"],
-                ["Color", "Alpha"],
                 ["Color", "Base Color"],
                 ["Color", "Base Color"],
                 ["Color", "Transparency"],
@@ -332,8 +332,8 @@ def test_material_channel_packing():
                 ["Alpha", "Base Color"],
                 ["BSDF", "Surface"],
                 ["BSDF", "Surface"],
+                ["Blue", "Alpha"],
                 ["Blue", "Color"],
-                ["Color", "Alpha"],
                 ["Color", "Color"],
                 ["Color", "Transparency"],
                 ["Green", "Specular"],
@@ -357,10 +357,10 @@ def test_material_channel_packing():
         "punch": {
             # Punchthrough is Transparent but alpha-tested, not blended
             "pairs": [
+                ["Alpha", "Alpha"],
                 ["Alpha", "Color"],
                 ["BSDF", "Surface"],
                 ["BSDF", "Surface"],
-                ["Color", "Alpha"],
                 ["Color", "Base Color"],
                 ["Color", "Base Color"],
                 ["Color", "Transparency"],
@@ -529,6 +529,8 @@ def test_zero_alpha_diffuse_renders():
             ext.register()
             import bpy
             import mathutils
+            # Keep the startup cube out of the card render.
+            bpy.ops.wm.read_factory_settings(use_empty=True)
             from PIL import Image
             tmp = tempfile.mkdtemp()
             buf = io.BytesIO()
@@ -546,7 +548,7 @@ def test_zero_alpha_diffuse_renders():
                 tex = next(n for n in mat.node_tree.nodes if n.type == "TEX_IMAGE")
                 emit = mat.node_tree.nodes.new("ShaderNodeEmission")
                 outn = next(n for n in mat.node_tree.nodes
-                            if n.type == "OUTPUT_MATERIAL")
+                            if n.type == "OUTPUT_MATERIAL" and n.target == "CYCLES")
                 mat.node_tree.links.new(tex.outputs["Color"], emit.inputs["Color"])
                 mat.node_tree.links.new(emit.outputs["Emission"], outn.inputs["Surface"])
                 mesh = bpy.data.meshes.new("m")

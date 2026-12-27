@@ -23,8 +23,12 @@ def _exe():
     path = os.environ.get("BLENDER_EXE") or shutil.which("blender")
     if path and os.path.exists(path):
         return path
-    fallback = r"F:\Program Files\Blender Foundation\Blender 5.2\blender.exe"
-    return fallback if os.path.exists(fallback) else None
+    for version in ("5.3", "5.2"):
+        for base in (os.environ.get("ProgramFiles", r"C:\Program Files"), r"F:\Program Files"):
+            fallback = Path(base) / "Blender Foundation" / f"Blender {version}" / "blender.exe"
+            if fallback.is_file():
+                return str(fallback)
+    return None
 
 
 def run(source: str, timeout=300):

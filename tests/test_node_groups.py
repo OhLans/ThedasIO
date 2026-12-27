@@ -455,7 +455,7 @@ def test_character_mao_without_face_maps_keeps_its_diffuse():
 
 def test_lashes_alpha_drives_transparency_and_roughness_is_flat():
     # an eyelash map is a solid colour plus an alpha mask: the alpha has to reach
-    # both outputs inverted, and a material with no spec map uses one roughness
+    # EEVEE inverted and Cycles directly. Both use the same flat roughness.
     assert run(
         textwrap.dedent("""\
         import sys
@@ -484,8 +484,10 @@ def test_lashes_alpha_drives_transparency_and_roughness_is_flat():
                 source = socket.links[0].from_node if socket.is_linked else None
                 out[node.type] = {
                     "inverted": source is not None and source.type == "INVERT",
-                    "from_alpha": source is not None
-                    and source.inputs["Color"].links[0].from_socket.name == "Alpha",
+                    "from_alpha": source is not None and (
+                        source.inputs["Color"].links[0].from_socket.name
+                        if source.type == "INVERT" else socket.links[0].from_socket.name
+                    ) == "Alpha",
                     "roughness": None
                     if node.inputs["Roughness"].is_linked
                     else round(node.inputs["Roughness"].default_value, 3),
@@ -496,7 +498,7 @@ def test_lashes_alpha_drives_transparency_and_roughness_is_flat():
         """)
     ) == {
         "EEVEE_SPECULAR": {"inverted": True, "from_alpha": True, "roughness": 0.7},
-        "BSDF_PRINCIPLED": {"inverted": True, "from_alpha": True, "roughness": 0.7},
+        "BSDF_PRINCIPLED": {"inverted": False, "from_alpha": True, "roughness": 0.7},
         "blend": "BLEND",
         "default": 0.7,
     }

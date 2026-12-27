@@ -392,13 +392,12 @@ def _wire_material(mat: Any, mao: dict, images: dict, color: Any = None, tint: A
     label = f"{mao.get('name') or ''} {mao.get('material') or ''}".lower()
     if any(token in label for token in ("_har_", "_brd_", "hair", "ulm")):
         mat.show_transparent_back = True
-        mat.blend_method = "CLIP"
         mat.alpha_threshold = 0.5
         _transparent_surface(mat)
     base_feed = None
     normal_feed = None
     rough_feed = None
-    trans_feed = None
+    opacity_feed = None
     emission_feed = None
     diffuse = by_role.get("diffuse")
     spec = by_role.get("specular")
@@ -408,7 +407,7 @@ def _wire_material(mat: Any, mao: dict, images: dict, color: Any = None, tint: A
         # an alpha semantic (lashes, punchthrough) is transparent whatever the
         # image reports: its alpha is the only shape the material has
         if _transparent_semantic(mao):
-            trans_feed = _to_transparency(
+            opacity_feed = _to_transparency(
                 mat, bsdf, tex_diffuse.outputs["Alpha"], cutout=_cutout_semantic(mao)
             )
         elif _has_alpha(diffuse) and spec is None:
@@ -424,7 +423,7 @@ def _wire_material(mat: Any, mao: dict, images: dict, color: Any = None, tint: A
         if spec is None:
             links.new(sep.outputs["Green"], bsdf.inputs["Specular"])
         if _channel_varies(image, 2):
-            trans_feed = _to_transparency(mat, bsdf, sep.outputs["Blue"])
+            opacity_feed = _to_transparency(mat, bsdf, sep.outputs["Blue"])
 
     # character-specific texture slots
     age_diffuse = by_role.get("ageDiffuse")
@@ -572,8 +571,8 @@ def _wire_material(mat: Any, mao: dict, images: dict, color: Any = None, tint: A
         links.new(rough_feed, principled.inputs["Roughness"])
     if normal_feed is not None:
         links.new(normal_feed, principled.inputs["Normal"])
-    if trans_feed is not None:
-        links.new(trans_feed, principled.inputs["Alpha"])
+    if opacity_feed is not None:
+        links.new(opacity_feed, principled.inputs["Alpha"])
     if emission_feed is not None:
         links.new(emission_feed, principled.inputs["Emission Color"])
     links.new(principled.outputs["BSDF"], out_cycles.inputs["Surface"])
@@ -713,20 +712,17 @@ def _to_transparency(mat: Any, bsdf: Any, alpha_out: Any, cutout: bool = False) 
     links.new(alpha_out, invert.inputs["Color"])
     links.new(invert.outputs["Color"], bsdf.inputs["Transparency"])
     if cutout:
-        mat.blend_method = "CLIP"
         mat.alpha_threshold = 0.5
-    else:
-        mat.blend_method = "BLEND"
-    _transparent_surface(mat)
-    return invert.outputs["Color"]
+    _transparent_surface(mat, cutout=cutout)
+    # EEVEE Specular takes transparency (1 - opacity). The Principled
+    # Alpha socket in Cycles takes opacity itself, including packed blue.
+    return alpha_out
 
 
-def _transparent_surface(mat: Any) -> None:
-    # EEVEE settings every DAO alpha material needs: cull the camera side of a
-    # card but keep its light-probe and shadow side open, shadow through the
-    # alpha instead of dropping the whole card, and let EEVEE trace refraction
-    # so overlapping cards sort against each other instead of the screen
-    mat.surface_render_method = "DITHERED"
+def _transparent_surface(mat: Any, *, cutout: bool = True) -> None:
+    # Setting surface_render_method overrides the legacy blend_method.
+    # Preserve blending for graded masks and dithering for cutout cards.
+    mat.surface_render_method = "DITHERED" if cutout else "BLENDED"
     mat.use_transparent_shadow = True
     mat.use_backface_culling = True
     mat.use_backface_culling_shadow = False

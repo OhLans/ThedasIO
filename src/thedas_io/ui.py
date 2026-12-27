@@ -51,6 +51,13 @@ from .exporters import (
     THEDAS_IO_OT_import_substance,
     THEDAS_IO_OT_new_mesh,
 )
+from .hair import (
+    THEDAS_IO_OT_check_hair_uv,
+    THEDAS_IO_OT_compare_hair,
+    THEDAS_IO_OT_repair_hair_uv,
+    THEDAS_IO_OT_select_hair_uv,
+    THEDAS_IO_PT_hair,
+)
 from .importers import (
     THEDAS_IO_OT_import_asset,
     THEDAS_IO_OT_import_file,
@@ -103,6 +110,11 @@ _CLASSES: tuple = (
     THEDAS_IO_PT_assets,
     THEDAS_IO_PT_import,
     THEDAS_IO_PT_export,
+    THEDAS_IO_OT_check_hair_uv,
+    THEDAS_IO_OT_select_hair_uv,
+    THEDAS_IO_OT_repair_hair_uv,
+    THEDAS_IO_OT_compare_hair,
+    THEDAS_IO_PT_hair,
     THEDAS_IO_PT_substance,
     THEDAS_IO_AddonPreferences,
     THEDAS_IO_OT_scan_assets,
@@ -209,6 +221,7 @@ _SCENE_PROPS = (
     "thedas_io_tint_name",
     "thedas_io_rename_export",
     "thedas_io_frame_vectors",
+    "thedas_io_keep_hair_frames",
     "thedas_io_import_source",
     "thedas_io_registry",
     "thedas_io_registry_notes",
@@ -300,6 +313,10 @@ def register() -> None:
     )
     bpy.types.Scene.thedas_io_rename_export = bpy.props.BoolProperty(  # type: ignore
         default=False, description="Show per-file rename fields; set names apply on export"
+    )
+    bpy.types.Scene.thedas_io_keep_hair_frames = bpy.props.BoolProperty(  # type: ignore
+        default=False,
+        description="Keep source normals, tangents and binormals for small refits on chunks named Hair. Ignores edited normals. Does not apply to a topology rebuild",
     )
     bpy.types.Scene.thedas_io_frame_vectors = bpy.props.BoolProperty(  # type: ignore
         default=True,

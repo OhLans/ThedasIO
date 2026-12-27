@@ -4,9 +4,13 @@
 
 # Overview
 
-**ThedasIO** is a Blender 5.2 extension that imports Dragon Age: Origins and Dragon Age II models (`.msh` meshes, `.mmh` hierarchies) with their textures, materials, armature and skin weights, and exports every loaded resource back out as standalone files. It provides an interface for unpacking supported files directly from the installation.
+**ThedasIO** is a Blender 5.2+ extension that imports Dragon Age: Origins and Dragon Age II models (`.msh` meshes, `.mmh` hierarchies) with their textures, materials, armature and skin weights, and exports every loaded resource back out as standalone files. It provides an interface for unpacking supported files directly from the installation.
 
 ![blender screenshot](assets/screenshot_blender.png)
+
+## DAO hair export beta
+
+This branch adds [Hair Export](docs/modders/hair-export.md) below **ThedasIO → Export**. It preserves face order and individual UV corner edits, checks half-precision rounding, and compares the active chunk with the exported MSH. The new controls were tested in Blender 5.3.1 in background mode. The packaged wheels target Windows x64.
 
 ## What it does
 
@@ -25,7 +29,9 @@ Documentation about the usage from the modder's perspective is available in [doc
 
 ## Install
 
-Drag and drop generated package from the [Releases](https://github.com/Reyuu/ThedasIO/releases) page onto your Blender.
+For this branch, install the packaged extension ZIP using **Edit → Preferences → Add-ons → Install from Disk**. The GitHub source archive lacks the packaged dependencies. This build shares the original extension ID, so keep the previous ZIP handy if you want to switch back.
+
+To build it locally, run `python tools/deploy.py --package ThedasIO-Hair-Export.zip` from the repository root. The [upstream releases](https://github.com/Reyuu/ThedasIO/releases) are separate builds.
 
 If you encounter problems with installation, be sure to check [Blender's documentation](https://docs.blender.org/manual/en/latest/editors/preferences/extensions.html) about extensions first before creating an issue.
 

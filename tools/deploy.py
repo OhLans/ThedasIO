@@ -13,7 +13,7 @@ EXTENSIONS_DIR = os.path.join(
     os.environ.get("APPDATA", os.path.expanduser("~")),
     "Blender Foundation",
     "Blender",
-    "5.2",
+    "5.3",
     "extensions",
 )
 TARGET = os.path.join(EXTENSIONS_DIR, "user_default", EXTENSION_ID)
